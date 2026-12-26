@@ -91,6 +91,22 @@ pas rouler sur l'eau, un quai flottant serait inatteignable.
   classes débloquées. Le monde se repeuple en continu autour de toi, donc aucun coin n'est jamais
   « fini ».
 
+## Rendu
+
+Tout est dessiné à la main sur canvas, sans image externe.
+
+- **Terrain** : tuiles de biome, berges sableuses le long de l'eau, grandes taches de relief pour
+  casser la grille, touffes d'herbe, cailloux et fissures générés par chunk, rochers facettés en
+  trois plans avec ombre portée et contour.
+- **Eau** : trois profondeurs de teinte et reflets animés qui suivent la caméra.
+- **Engins** : contours sombres, chenilles crantées, rivets, tourelle ombrée et cerclée, sillage du
+  bateau, ombre décalée de l'avion, hélice en rotation.
+- **Effets** : traînées lumineuses sur les obus, éclair de bouche, fumée des roquettes, halos pulsés
+  sur les caisses, anneaux animés sur les quais.
+- **Interface** : panneaux translucides, ombres portées sur les textes, jauge de vie avec reflet,
+  radar avec balayage et échos par classe d'ennemi, flash rouge à l'impact, étalonnage
+  colorimétrique et vignettage.
+
 ## Ennemis
 
 | Classe   | Comportement                                                        |
