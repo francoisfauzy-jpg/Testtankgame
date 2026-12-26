@@ -69,7 +69,29 @@
   const TILES = 8;
   const TILE = CHUNK / TILES;
   const CHUNK_CACHE_MAX = 72;
+  const WATER_LEVEL = 0.70;
+  const SAFE_DRY_RADIUS = 620;
   const chunkCache = new Map();
+
+  function wetAt(x, y) {
+    const n1 = noise2(x * 0.00092, y * 0.00092, 303);
+    const n2 = noise2(x * 0.0034, y * 0.0034, 311);
+    return n1 * 0.74 + n2 * 0.26;
+  }
+
+  function isWater(x, y) {
+    if (Math.hypot(x, y) < SAFE_DRY_RADIUS) return false;
+    const tx = Math.floor(x / TILE);
+    const ty = Math.floor(y / TILE);
+    return wetAt(tx * TILE + TILE / 2, ty * TILE + TILE / 2) > WATER_LEVEL;
+  }
+
+  function canStandAt(x, y, vehicle, r) {
+    if (vehicle === 'plane' || vehicle === 'boat') return true;
+    const rr = r || 14;
+    if (isWater(x, y)) return false;
+    return !(isWater(x + rr, y) || isWater(x - rr, y) || isWater(x, y + rr) || isWater(x, y - rr));
+  }
 
   function makeChunk(cx, cy) {
     const rng = rngFor(cx, cy, 99);
@@ -84,9 +106,37 @@
       const x = baseX + r + 10 + rng() * span;
       const y = baseY + r + 10 + rng() * span;
       if (Math.hypot(x, y) < 470) continue;
+      if (isWater(x, y)) continue;
       rocks.push({ x, y, r, tone: rng() });
     }
-    return { cx, cy, rocks, canvas: null };
+    const pads = [];
+    const padRoll = rng();
+    if (padRoll < 0.26 && Math.hypot(baseX + CHUNK * 0.5, baseY + CHUNK * 0.5) > 900) {
+      const typeRoll = rng();
+      const wanted = typeRoll < 0.58 ? 'jeep' : typeRoll < 0.86 ? 'boat' : 'plane';
+      for (let attempt = 0; attempt < 28 && pads.length === 0; attempt++) {
+        const x = baseX + 40 + rng() * (CHUNK - 80);
+        const y = baseY + 40 + rng() * (CHUNK - 80);
+        const water = isWater(x, y);
+        if (water) continue;
+        if (wanted === 'boat') {
+          const quay =
+            isWater(x + 92, y) || isWater(x - 92, y) || isWater(x, y + 92) || isWater(x, y - 92);
+          if (!quay) continue;
+        }
+        let clear = true;
+        for (let i = 0; i < rocks.length; i++) {
+          const k = rocks[i];
+          if (Math.hypot(k.x - x, k.y - y) < k.r + 46) {
+            clear = false;
+            break;
+          }
+        }
+        if (!clear) continue;
+        pads.push({ x: x, y: y, type: wanted, ready: 0 });
+      }
+    }
+    return { cx, cy, rocks, pads, canvas: null };
   }
 
   function getChunk(cx, cy) {
@@ -200,6 +250,18 @@
       for (let tx = 0; tx < TILES; tx++) {
         const wx = baseX + tx * TILE + TILE / 2;
         const wy = baseY + ty * TILE + TILE / 2;
+        if (isWater(wx, wy)) {
+          const depth = clamp((wetAt(wx, wy) - WATER_LEVEL) / (1 - WATER_LEVEL), 0, 1);
+          g.fillStyle = depth > 0.55 ? '#0f2b3a' : depth > 0.25 ? '#153f52' : '#1b4e63';
+          g.fillRect(tx * TILE, ty * TILE, TILE + 1, TILE + 1);
+          g.fillStyle = 'rgba(255,255,255,0.07)';
+          if (rand(baseX + tx, baseY + ty, 61) > 0.42) {
+            g.fillRect(tx * TILE + 10, ty * TILE + TILE * 0.44, TILE * 0.5, 2);
+          }
+          g.fillStyle = 'rgba(0,0,0,0.12)';
+          g.fillRect(tx * TILE, ty * TILE, TILE + 1, TILE + 1);
+          continue;
+        }
         const pal = PALETTES[biomeIndex(wx, wy)];
         const h = clamp(Math.floor(heightAt(wx, wy) * 4), 0, 3);
         g.fillStyle = pal.tile[h];
@@ -256,11 +318,123 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
-  const PLAYER_SPEED = 214;
+  const WEAPONS = {
+    canon: {
+      label: 'CANON',
+      color: '#9dbb7a',
+      cd: 0.155,
+      dmg: 15,
+      speed: 830,
+      count: 1,
+      spread: 0,
+      jitter: 0.05,
+      r: 3.2,
+      life: 1.6,
+      ammo: Infinity,
+      pierce: 0,
+      explode: 0
+    },
+    mg: {
+      label: 'MITRAILLEUSE',
+      color: '#ffd166',
+      cd: 0.07,
+      dmg: 7,
+      speed: 950,
+      count: 1,
+      spread: 0,
+      jitter: 0.11,
+      r: 2.6,
+      life: 1.15,
+      ammo: 80,
+      pierce: 0,
+      explode: 0
+    },
+    shotgun: {
+      label: 'FUSIL',
+      color: '#ff9f5a',
+      cd: 0.6,
+      dmg: 9,
+      speed: 780,
+      count: 6,
+      spread: 0.11,
+      jitter: 0.03,
+      r: 3,
+      life: 0.48,
+      ammo: 20,
+      pierce: 0,
+      explode: 0
+    },
+    rocket: {
+      label: 'ROQUETTE',
+      color: '#ff6b6b',
+      cd: 0.62,
+      dmg: 28,
+      speed: 520,
+      count: 1,
+      spread: 0,
+      jitter: 0.02,
+      r: 5,
+      life: 2,
+      ammo: 14,
+      pierce: 0,
+      explode: 54
+    },
+    rail: {
+      label: 'RAIL',
+      color: '#9ad0ff',
+      cd: 0.95,
+      dmg: 52,
+      speed: 1550,
+      count: 1,
+      spread: 0,
+      jitter: 0,
+      r: 2.4,
+      life: 1.1,
+      ammo: 12,
+      pierce: 3,
+      explode: 0
+    }
+  };
+
+  const VEHICLES = {
+    tank: { label: 'TANK', speed: 214, r: 17, damage: 1, weapon: null },
+    jeep: { label: 'JEEP', speed: 322, r: 15, damage: 1.3, weapon: 'mg' },
+    boat: { label: 'BATEAU', speed: 208, r: 18, damage: 1.1, weapon: null, landSpeed: 118 },
+    plane: { label: 'AVION', speed: 545, r: 16, damage: 0.55, weapon: 'mg' }
+  };
+
+  const DIFFICULTIES = {
+    facile: {
+      label: 'FACILE',
+      hp: 0.72,
+      dmg: 0.55,
+      cap: -2,
+      spawn: 1.35,
+      speed: 0.92,
+      playerHp: 140
+    },
+    normal: {
+      label: 'NORMAL',
+      hp: 1,
+      dmg: 1,
+      cap: 0,
+      spawn: 1,
+      speed: 1,
+      playerHp: 100
+    },
+    difficile: {
+      label: 'DIFFICILE',
+      hp: 1.35,
+      dmg: 1.45,
+      cap: 4,
+      spawn: 0.7,
+      speed: 1.08,
+      playerHp: 80
+    }
+  };
+
+  const PLANE_TIME = 9;
   const PLAYER_RADIUS = 17;
-  const PLAYER_FIRE_CD = 0.155;
-  const PLAYER_BULLET_SPEED = 830;
-  const PLAYER_DMG = 15;
 
   const player = {
     x: 0,
@@ -274,8 +448,21 @@
     maxHp: 100,
     fireCd: 0,
     invuln: 0,
-    dustCd: 0
+    dustCd: 0,
+    vehicle: 'tank',
+    weapon: 'canon',
+    ammo: Infinity,
+    planeT: 0
   };
+
+  function activeWeapon() {
+    const v = VEHICLES[player.vehicle];
+    return v.weapon || player.weapon;
+  }
+
+  function activeAmmo() {
+    return VEHICLES[player.vehicle].weapon ? Infinity : player.ammo;
+  }
 
   const ENEMY_TYPES = {
     grunt: {
@@ -353,6 +540,33 @@
   let score = 0;
   let kills = 0;
   let spawnTimer = 0;
+  let supplyTimer = 6;
+  let padTarget = null;
+  let actionButton = null;
+  let menuButtons = [];
+  let difficulty = 'normal';
+
+  const diff = () => DIFFICULTIES[difficulty];
+
+  function setDifficulty(id) {
+    if (!DIFFICULTIES[id]) return false;
+    difficulty = id;
+    try {
+      window.localStorage.setItem('tankInfiniDiff', id);
+    } catch (err) {
+      return true;
+    }
+    return true;
+  }
+
+  function loadDifficulty() {
+    try {
+      const stored = window.localStorage.getItem('tankInfiniDiff');
+      if (stored && DIFFICULTIES[stored]) difficulty = stored;
+    } catch (err) {
+      difficulty = 'normal';
+    }
+  }
   let deathTime = 0;
   let dangerFlash = 0;
   let lastDanger = 1;
@@ -382,7 +596,7 @@
     const m = v / 10;
     return m >= 1000 ? (m / 1000).toFixed(2) + ' km' : Math.round(m) + ' m';
   }
-  const enemyCap = () => clamp(5 + Math.floor(traveled / 900), 5, 24);
+  const enemyCap = () => clamp(5 + Math.floor(traveled / 900) + diff().cap, 3, 26);
 
   function createEnemy(type, x, y, level) {
     const t = ENEMY_TYPES[type];
@@ -396,14 +610,14 @@
       r: t.r,
       hull: Math.random() * TAU,
       turret: Math.random() * TAU,
-      hp: t.hp * hpScale,
-      maxHp: t.hp * hpScale,
+      hp: t.hp * hpScale * diff().hp,
+      maxHp: t.hp * hpScale * diff().hp,
       range: t.range * (1 + 0.02 * (level - 1)),
       cd: 0.4 + Math.random() * t.cd,
       cdMax: t.cd,
-      speed: t.speed * (1 + 0.015 * (level - 1)),
+      speed: t.speed * (1 + 0.015 * (level - 1)) * diff().speed,
       bs: t.bs,
-      dmg: t.dmg * (1 + 0.055 * (level - 1)),
+      dmg: t.dmg * (1 + 0.055 * (level - 1)) * diff().dmg,
       aggro: t.aggro,
       keep: t.keep,
       burst: t.burst,
@@ -446,7 +660,7 @@
       const d = minD + Math.random() * 560;
       x = player.x + Math.cos(angle) * d;
       y = player.y + Math.sin(angle) * d;
-      ok = !rockAt(x, y, 30) && dist(x, y, player.x, player.y) > minD * 0.92;
+      ok = !rockAt(x, y, 30) && !isWater(x, y) && dist(x, y, player.x, player.y) > minD * 0.92;
     }
     if (!ok) return false;
     const e = createEnemy(pickEnemyType(level), x, y, level);
@@ -541,8 +755,9 @@
     }
   }
 
-  function fire(x, y, angle, speed, dmg, owner, size) {
-    if (bullets.length > 240) return;
+  function fire(x, y, angle, speed, dmg, owner, size, opts) {
+    if (bullets.length > 260) return;
+    const o = opts || {};
     bullets.push({
       x: x,
       y: y,
@@ -550,14 +765,17 @@
       vy: Math.sin(angle) * speed,
       dmg: dmg,
       owner: owner,
-      life: 1.6,
-      r: size
+      life: o.life || 1.6,
+      r: size,
+      pierce: o.pierce || 0,
+      explode: o.explode || 0,
+      hits: null
     });
   }
 
   function damagePlayer(amount) {
     if (state !== 'play' || player.invuln > 0) return;
-    player.hp -= amount;
+    player.hp -= amount * VEHICLES[player.vehicle].damage;
     player.invuln = 0.22;
     cam.shake = Math.min(cam.shake + 5, 12);
     sfx.hit();
@@ -586,8 +804,13 @@
     explosion(e.x, e.y, 22);
     cam.shake = Math.min(cam.shake + 3.5, 10);
     sfx.boom();
-    if (Math.random() < 0.24) {
-      pickups.push({ x: e.x, y: e.y, life: 16, r: 11 });
+    const loot = Math.random();
+    if (loot < 0.16) {
+      pickups.push({ x: e.x, y: e.y, life: 18, r: 11, kind: 'health' });
+    } else if (loot < 0.38) {
+      const pool = ['mg', 'shotgun', 'rocket', 'rail'];
+      const weapon = pool[(Math.random() * pool.length) | 0];
+      pickups.push({ x: e.x, y: e.y, life: 20, r: 12, kind: 'weapon', weapon: weapon });
     }
   }
 
@@ -598,7 +821,77 @@
     };
   }
 
+  function updatePads() {
+    padTarget = null;
+    if (player.vehicle === 'plane') return;
+    const pcx = Math.floor(player.x / CHUNK);
+    const pcy = Math.floor(player.y / CHUNK);
+    let best = Infinity;
+    for (let cy = pcy - 1; cy <= pcy + 1; cy++) {
+      for (let cx = pcx - 1; cx <= pcx + 1; cx++) {
+        const pads = getChunk(cx, cy).pads;
+        for (let i = 0; i < pads.length; i++) {
+          const p = pads[i];
+          const d = dist(p.x, p.y, player.x, player.y);
+          if (d < 76 && d < best) {
+            best = d;
+            padTarget = p;
+          }
+        }
+      }
+    }
+  }
+
+  function takeVehicle(pad) {
+    if (!pad || time < pad.ready) return false;
+    if (player.vehicle === pad.type) return false;
+    player.vehicle = pad.type;
+    player.r = VEHICLES[pad.type].r;
+    if (pad.type === 'plane') player.planeT = PLANE_TIME;
+    pad.ready = time + 45;
+    player.vx = 0;
+    player.vy = 0;
+    player.invuln = Math.max(player.invuln, 0.6);
+    cam.shake = Math.min(cam.shake + 4, 10);
+    for (let i = 0; i < 14; i++) {
+      const a = Math.random() * TAU;
+      addParticle(
+        pad.x,
+        pad.y,
+        Math.cos(a) * 120,
+        Math.sin(a) * 120,
+        0.3 + Math.random() * 0.3,
+        2 + Math.random() * 3,
+        'rgba(180,240,180,0.55)',
+        3
+      );
+    }
+    sfx.levelUp();
+    return true;
+  }
+
+  function leaveVehicle() {
+    if (player.vehicle === 'tank') return false;
+    player.vehicle = 'tank';
+    player.r = PLAYER_RADIUS;
+    player.planeT = 0;
+    player.invuln = Math.max(player.invuln, 0.8);
+    sfx.pickup();
+    return true;
+  }
+
+  function interact() {
+    if (padTarget && padTarget.type !== player.vehicle && time >= padTarget.ready) {
+      return takeVehicle(padTarget);
+    }
+    return leaveVehicle();
+  }
+
   function updatePlayer(dt) {
+    if (player.vehicle === 'plane') {
+      player.planeT -= dt;
+      if (player.planeT <= 0) leaveVehicle();
+    }
     let ix = 0;
     let iy = 0;
     if (keys.has('KeyW') || keys.has('KeyZ') || keys.has('ArrowUp')) iy -= 1;
@@ -614,12 +907,19 @@
       ix /= len;
       iy /= len;
     }
+    const veh = VEHICLES[player.vehicle];
+    const speed =
+      veh.landSpeed && !isWater(player.x, player.y) ? veh.landSpeed : veh.speed;
     const acc = 1 - Math.exp(-9 * dt);
-    player.vx = lerp(player.vx, ix * PLAYER_SPEED, acc);
-    player.vy = lerp(player.vy, iy * PLAYER_SPEED, acc);
-    player.x += player.vx * dt;
-    player.y += player.vy * dt;
-    pushOutOfRocks(player);
+    player.vx = lerp(player.vx, ix * speed, acc);
+    player.vy = lerp(player.vy, iy * speed, acc);
+    const nx = player.x + player.vx * dt;
+    if (canStandAt(nx, player.y, player.vehicle, player.r)) player.x = nx;
+    else player.vx = 0;
+    const ny = player.y + player.vy * dt;
+    if (canStandAt(player.x, ny, player.vehicle, player.r)) player.y = ny;
+    else player.vy = 0;
+    if (player.vehicle !== 'plane') pushOutOfRocks(player);
 
     if (len > 0.08) {
       player.hull = turnToward(player.hull, Math.atan2(iy, ix), 9 * dt);
@@ -628,6 +928,23 @@
     traveled += Math.hypot(player.vx, player.vy) * dt;
 
     player.dustCd -= dt;
+    if (
+      player.vehicle === 'boat' &&
+      Math.hypot(player.vx, player.vy) > 40 &&
+      player.dustCd <= 0
+    ) {
+      player.dustCd = 0.06;
+      addParticle(
+        player.x - player.vx * 0.06,
+        player.y - player.vy * 0.06,
+        (Math.random() - 0.5) * 50,
+        (Math.random() - 0.5) * 50,
+        0.45 + Math.random() * 0.35,
+        3 + Math.random() * 4,
+        'rgba(205,235,245,0.4)',
+        2.2
+      );
+    }
     if (len > 0.2 && player.dustCd <= 0) {
       player.dustCd = 0.07;
       addParticle(
@@ -663,22 +980,37 @@
     let firing = mouse.down || keys.has('Space') || keys.has('KeyJ');
     if (stick.aim && Math.hypot(stick.aim.dx, stick.aim.dy) > 18) firing = true;
 
-    if (firing && player.fireCd <= 0) {
-      player.fireCd = PLAYER_FIRE_CD;
-      const tipX = player.x + Math.cos(player.turret) * (player.r + 13);
-      const tipY = player.y + Math.sin(player.turret) * (player.r + 13);
-      fire(
-        tipX,
-        tipY,
-        player.turret + (Math.random() - 0.5) * 0.05,
-        PLAYER_BULLET_SPEED,
-        PLAYER_DMG,
-        'player',
-        3.2
-      );
+    const weapon = WEAPONS[activeWeapon()];
+    const ammo = activeAmmo();
+
+    if (firing && player.fireCd <= 0 && ammo > 0) {
+      player.fireCd = weapon.cd;
+      const tip = player.r + 13;
+      const tipX = player.x + Math.cos(player.turret) * tip;
+      const tipY = player.y + Math.sin(player.turret) * tip;
+      for (let i = 0; i < weapon.count; i++) {
+        const off = (i - (weapon.count - 1) / 2) * weapon.spread;
+        fire(
+          tipX,
+          tipY,
+          player.turret + off + (Math.random() - 0.5) * weapon.jitter,
+          weapon.speed,
+          weapon.dmg,
+          'player',
+          weapon.r,
+          { life: weapon.life, pierce: weapon.pierce, explode: weapon.explode }
+        );
+      }
       muzzle(tipX, tipY, player.turret);
-      cam.shake = Math.min(cam.shake + 1.4, 6);
+      cam.shake = Math.min(cam.shake + (weapon.explode ? 3.4 : 1.4), 8);
       sfx.shoot();
+      if (ammo !== Infinity) {
+        player.ammo -= 1;
+        if (player.ammo <= 0) {
+          player.ammo = Infinity;
+          player.weapon = 'canon';
+        }
+      }
     }
   }
 
@@ -749,8 +1081,12 @@
       const acc = 1 - Math.exp(-6 * dt);
       e.vx = lerp(e.vx, tx * e.speed, acc);
       e.vy = lerp(e.vy, ty * e.speed, acc);
-      e.x += e.vx * dt;
-      e.y += e.vy * dt;
+      const ex = e.x + e.vx * dt;
+      if (canStandAt(ex, e.y, 'tank', e.r)) e.x = ex;
+      else e.vx = 0;
+      const ey = e.y + e.vy * dt;
+      if (canStandAt(e.x, ey, 'tank', e.r)) e.y = ey;
+      else e.vy = 0;
       pushOutOfRocks(e);
 
       if (Math.hypot(e.vx, e.vy) > 14) {
@@ -798,6 +1134,20 @@
     }
   }
 
+  function explodeAt(x, y, radius, dmg) {
+    explosion(x, y, 26);
+    cam.shake = Math.min(cam.shake + 5, 12);
+    sfx.boom();
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.dead) continue;
+      const d = dist(e.x, e.y, x, y);
+      if (d > radius + e.r) continue;
+      const falloff = 1 - clamp((d - e.r) / radius, 0, 1) * 0.65;
+      damageEnemy(e, dmg * falloff);
+    }
+  }
+
   function updateBullets(dt) {
     for (let i = bullets.length - 1; i >= 0; i--) {
       const b = bullets[i];
@@ -809,6 +1159,11 @@
         continue;
       }
       if (rockAt(b.x, b.y, b.r)) {
+        if (b.explode) {
+          explodeAt(b.x, b.y, b.explode, b.dmg);
+          bullets.splice(i, 1);
+          continue;
+        }
         spark(b.x, b.y);
         bullets.splice(i, 1);
         continue;
@@ -818,6 +1173,7 @@
         for (let j = 0; j < enemies.length; j++) {
           const e = enemies[j];
           if (e.dead) continue;
+          if (b.hits && b.hits.indexOf(e) !== -1) continue;
           const rr = e.r + b.r;
           if (dist(e.x, e.y, b.x, b.y) < rr) {
             hit = e;
@@ -825,10 +1181,21 @@
           }
         }
         if (hit) {
+          if (b.explode) {
+            explodeAt(b.x, b.y, b.explode, b.dmg);
+            bullets.splice(i, 1);
+            continue;
+          }
           damageEnemy(hit, b.dmg);
           spark(b.x, b.y);
           sfx.hit();
-          bullets.splice(i, 1);
+          if (b.pierce > 0) {
+            b.pierce -= 1;
+            if (!b.hits) b.hits = [];
+            b.hits.push(hit);
+          } else {
+            bullets.splice(i, 1);
+          }
         }
       } else {
         const rr = player.r + b.r;
@@ -850,7 +1217,22 @@
         continue;
       }
       if (dist(p.x, p.y, player.x, player.y) < player.r + p.r + 6) {
-        player.hp = Math.min(player.maxHp, player.hp + 22);
+        if (p.kind === 'weapon') {
+          if (VEHICLES[player.vehicle].weapon) {
+            score += 15;
+          } else {
+            const w = WEAPONS[p.weapon];
+            if (player.weapon === p.weapon) {
+              player.ammo = Math.min(player.ammo + w.ammo, w.ammo * 2);
+            } else {
+              player.weapon = p.weapon;
+              player.ammo = w.ammo;
+            }
+            score += 5;
+          }
+        } else {
+          player.hp = Math.min(player.maxHp, player.hp + 22);
+        }
         pickups.splice(i, 1);
         sfx.pickup();
       }
@@ -873,10 +1255,42 @@
     }
   }
 
+  function trySupply() {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const angle = Math.random() * TAU;
+      const d = 520 + Math.random() * 620;
+      const x = player.x + Math.cos(angle) * d;
+      const y = player.y + Math.sin(angle) * d;
+      if (rockAt(x, y, 20) || isWater(x, y)) continue;
+      if (dist(x, y, player.x, player.y) < 420) continue;
+      const weapon = Math.random() < 0.72;
+      if (weapon) {
+        const pool = ['mg', 'shotgun', 'rocket', 'rail'];
+        pickups.push({
+          x: x,
+          y: y,
+          life: 60,
+          r: 12,
+          kind: 'weapon',
+          weapon: pool[(Math.random() * pool.length) | 0]
+        });
+      } else {
+        pickups.push({ x: x, y: y, life: 60, r: 11, kind: 'health' });
+      }
+      return true;
+    }
+    return false;
+  }
+
   function updateSpawning(dt) {
     spawnTimer -= dt;
+    supplyTimer -= dt;
+    if (supplyTimer <= 0) {
+      supplyTimer = 9 + Math.random() * 7;
+      if (pickups.length < 6) trySupply();
+    }
     if (spawnTimer > 0) return;
-    spawnTimer = 0.5;
+    spawnTimer = 0.5 * diff().spawn;
     const cap = enemyCap();
     let guard = 0;
     while (enemies.length < cap && guard++ < 4) {
@@ -903,6 +1317,7 @@
         sfx.levelUp();
       }
       updatePlayer(dt);
+      updatePads();
       updateEnemies(dt);
       updateBullets(dt);
       updatePickups(dt);
@@ -977,6 +1392,183 @@
     ctx.restore();
   }
 
+  function drawJeep(t) {
+    const r = t.r;
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    ctx.fillStyle = 'rgba(0,0,0,0.32)';
+    ctx.beginPath();
+    ctx.ellipse(3, 5, r * 1.1, r * 0.9, 0, 0, TAU);
+    ctx.fill();
+    ctx.save();
+    ctx.rotate(t.hull);
+    ctx.fillStyle = '#1b1d19';
+    roundRect(ctx, -r * 0.98, -r * 1.02, r * 0.44, r * 0.36, 3);
+    ctx.fill();
+    roundRect(ctx, r * 0.54, -r * 1.02, r * 0.44, r * 0.36, 3);
+    ctx.fill();
+    roundRect(ctx, -r * 0.98, r * 0.66, r * 0.44, r * 0.36, 3);
+    ctx.fill();
+    roundRect(ctx, r * 0.54, r * 0.66, r * 0.44, r * 0.36, 3);
+    ctx.fill();
+    ctx.fillStyle = '#8d7a3f';
+    roundRect(ctx, -r * 0.9, -r * 0.7, r * 1.8, r * 1.4, 5);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.1)';
+    roundRect(ctx, -r * 0.66, -r * 0.56, r * 1.32, r * 0.36, 4);
+    ctx.fill();
+    ctx.fillStyle = '#3a3a30';
+    roundRect(ctx, -r * 0.2, -r * 0.6, r * 0.34, r * 1.2, 3);
+    ctx.fill();
+    ctx.fillStyle = '#cbbd85';
+    ctx.fillRect(-r * 0.52, -r * 0.64, r * 0.13, r * 1.28);
+    ctx.restore();
+    ctx.save();
+    ctx.rotate(t.turret);
+    ctx.fillStyle = '#2b2d26';
+    roundRect(ctx, r * 0.08, -r * 0.09, r * 1.2, r * 0.18, 1);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.3, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawBoat(t) {
+    const r = t.r;
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    ctx.fillStyle = 'rgba(2,24,34,0.38)';
+    ctx.beginPath();
+    ctx.ellipse(3, 5, r * 1.2, r * 0.9, 0, 0, TAU);
+    ctx.fill();
+    ctx.save();
+    ctx.rotate(t.hull);
+    ctx.fillStyle = '#49565f';
+    ctx.beginPath();
+    ctx.moveTo(r * 1.5, 0);
+    ctx.quadraticCurveTo(r * 0.3, -r * 0.95, -r * 1.25, -r * 0.7);
+    ctx.lineTo(-r * 1.25, r * 0.7);
+    ctx.quadraticCurveTo(r * 0.3, r * 0.95, r * 1.5, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#5f6f7a';
+    ctx.beginPath();
+    ctx.moveTo(r * 1.05, 0);
+    ctx.quadraticCurveTo(r * 0.2, -r * 0.58, -r * 0.95, -r * 0.44);
+    ctx.lineTo(-r * 0.95, r * 0.44);
+    ctx.quadraticCurveTo(r * 0.2, r * 0.58, r * 1.05, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(-r * 0.6, -r * 0.12, r * 0.9, r * 0.24);
+    ctx.restore();
+    ctx.save();
+    ctx.rotate(t.turret);
+    ctx.fillStyle = '#31363b';
+    roundRect(ctx, r * 0.08, -r * 0.1, r * 1.15, r * 0.2, 1);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.34, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawPlane(t) {
+    const r = t.r;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.2)';
+    ctx.beginPath();
+    ctx.ellipse(t.x + 12, t.y + 18, r * 1.5, r * 0.9, t.hull, 0, TAU);
+    ctx.fill();
+    ctx.translate(t.x, t.y);
+    ctx.save();
+    ctx.rotate(t.hull);
+    ctx.fillStyle = '#9aa7b4';
+    roundRect(ctx, -r * 1.15, -r * 0.3, r * 2.4, r * 0.6, r * 0.28);
+    ctx.fill();
+    roundRect(ctx, -r * 0.12, -r * 1.62, r * 0.46, r * 3.24, 3);
+    ctx.fill();
+    roundRect(ctx, -r * 1.28, -r * 0.82, r * 0.4, r * 1.64, 3);
+    ctx.fill();
+    ctx.fillStyle = '#6e7b87';
+    ctx.beginPath();
+    ctx.arc(r * 0.35, 0, r * 0.3, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.lineWidth = 2;
+    const spin = time * 34;
+    ctx.beginPath();
+    ctx.arc(r * 1.25, 0, r * 0.6, spin, spin + 1.1);
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawPlayerVehicle() {
+    if (player.vehicle === 'jeep') {
+      drawJeep(player);
+      return;
+    }
+    if (player.vehicle === 'boat') {
+      drawBoat(player);
+      return;
+    }
+    if (player.vehicle === 'plane') {
+      drawPlane(player);
+      return;
+    }
+    drawTank(player, '#6f8f55', '#9dbb7a', true, false);
+  }
+
+  function drawPad(pad) {
+    const ready = time >= pad.ready;
+    ctx.save();
+    ctx.translate(pad.x, pad.y);
+    ctx.fillStyle = ready ? 'rgba(110,200,140,0.14)' : 'rgba(120,120,120,0.1)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 36, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = ready ? 'rgba(150,235,170,0.62)' : 'rgba(150,150,150,0.26)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 36, 0, TAU);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 29, 0, TAU);
+    ctx.stroke();
+    const tint = ready ? '#d8f2c8' : '#8a8a80';
+    ctx.fillStyle = tint;
+    if (pad.type === 'jeep') {
+      roundRect(ctx, -13, -7, 26, 14, 3);
+      ctx.fill();
+      ctx.fillRect(-16, -11, 6, 6);
+      ctx.fillRect(10, -11, 6, 6);
+      ctx.fillRect(-16, 5, 6, 6);
+      ctx.fillRect(10, 5, 6, 6);
+    } else if (pad.type === 'boat') {
+      ctx.beginPath();
+      ctx.moveTo(15, 0);
+      ctx.quadraticCurveTo(2, -11, -13, -8);
+      ctx.lineTo(-13, 8);
+      ctx.quadraticCurveTo(2, 11, 15, 0);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(16, 0);
+      ctx.lineTo(-11, -5);
+      ctx.lineTo(-11, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillRect(-2, -15, 4, 30);
+      ctx.fillRect(9, -1.5, 9, 3);
+    }
+    ctx.restore();
+  }
+
   function drawPickup(p) {
     ctx.save();
     ctx.translate(p.x, p.y);
@@ -985,12 +1577,25 @@
     ctx.beginPath();
     ctx.ellipse(1, 4, p.r * 0.95, p.r * 0.65, 0, 0, TAU);
     ctx.fill();
-    ctx.fillStyle = '#2f6b3a';
-    roundRect(ctx, -p.r * pulse, -p.r * pulse, p.r * 2 * pulse, p.r * 2 * pulse, 3);
-    ctx.fill();
-    ctx.fillStyle = '#9df07a';
-    ctx.fillRect(-p.r * 0.62 * pulse, -p.r * 0.16 * pulse, p.r * 1.24 * pulse, p.r * 0.32 * pulse);
-    ctx.fillRect(-p.r * 0.16 * pulse, -p.r * 0.62 * pulse, p.r * 0.32 * pulse, p.r * 1.24 * pulse);
+    const isWeapon = p.kind === 'weapon';
+    const size = p.r * pulse;
+    if (isWeapon) {
+      const tint = WEAPONS[p.weapon] ? WEAPONS[p.weapon].color : '#ffd166';
+      ctx.fillStyle = '#2a2b26';
+      roundRect(ctx, -size, -size, size * 2, size * 2, 3);
+      ctx.fill();
+      ctx.fillStyle = tint;
+      ctx.fillRect(-size, -size, size * 2, size * 0.5);
+      ctx.fillRect(-size * 0.2, -size * 0.28, size * 1.1, size * 0.34);
+      ctx.fillRect(-size * 0.42, size * 0.1, size * 0.3, size * 0.6);
+    } else {
+      ctx.fillStyle = '#2f6b3a';
+      roundRect(ctx, -size, -size, size * 2, size * 2, 3);
+      ctx.fill();
+      ctx.fillStyle = '#9df07a';
+      ctx.fillRect(-size * 0.62, -size * 0.16, size * 1.24, size * 0.32);
+      ctx.fillRect(-size * 0.16, -size * 0.62, size * 0.32, size * 1.24);
+    }
     ctx.restore();
   }
 
@@ -1133,6 +1738,76 @@
 
     drawRadar();
 
+    const weapon = WEAPONS[activeWeapon()];
+    const ammo = activeAmmo();
+    ctx.fillStyle = weapon.color;
+    ctx.font = '700 14px ui-monospace, Menlo, monospace';
+    ctx.fillText(ammo === Infinity ? weapon.label : weapon.label + ' · ' + ammo, bx, view.h - 66);
+    ctx.fillStyle = 'rgba(235,245,225,0.55)';
+    ctx.font = '600 12px ui-monospace, Menlo, monospace';
+    ctx.fillText(
+      VEHICLES[player.vehicle].label +
+        '  ·  ' +
+        diff().label +
+        (player.vehicle === 'plane' ? '  ·  ' + Math.max(0, player.planeT).toFixed(1) + ' s' : ''),
+      bx,
+      view.h - 46
+    );
+
+    if (player.vehicle === 'plane') {
+      const w = Math.min(240, view.w * 0.4);
+      const x = view.w / 2 - w / 2;
+      const y = view.h - 54;
+      ctx.fillStyle = 'rgba(6,10,6,0.5)';
+      roundRect(ctx, x - 2, y - 2, w + 4, 12, 4);
+      ctx.fill();
+      ctx.fillStyle = '#9ad0ff';
+      roundRect(ctx, x, y, w * clamp(player.planeT / PLANE_TIME, 0, 1), 8, 3);
+      ctx.fill();
+    }
+
+    actionButton = null;
+    const canAct =
+      (padTarget && padTarget.type !== player.vehicle && time >= padTarget.ready) ||
+      player.vehicle !== 'tank';
+    if (canAct && state === 'play') {
+      const bx2 = view.w - 92;
+      const by2 = view.h - 122;
+      actionButton = { x: bx2, y: by2, r: 36 };
+      ctx.save();
+      ctx.fillStyle = 'rgba(18,28,18,0.6)';
+      ctx.beginPath();
+      ctx.arc(bx2, by2, 36, 0, TAU);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(180,240,170,0.6)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(bx2, by2, 36, 0, TAU);
+      ctx.stroke();
+      ctx.fillStyle = '#cdf0bd';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 16px ui-monospace, Menlo, monospace';
+      ctx.fillText('E', bx2, by2 - 8);
+      ctx.font = '600 9px ui-monospace, Menlo, monospace';
+      ctx.fillText('ACTION', bx2, by2 + 12);
+      ctx.restore();
+    }
+
+    let hint = '';
+    if (player.vehicle !== 'tank') hint = 'E — REVENIR AU TANK';
+    if (padTarget && time >= padTarget.ready && padTarget.type !== player.vehicle) {
+      hint = 'E — PRENDRE : ' + VEHICLES[padTarget.type].label;
+    }
+    if (hint) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(215,240,200,0.85)';
+      ctx.font = '700 14px ui-monospace, Menlo, monospace';
+      ctx.fillText(hint, view.w / 2, view.h - 84);
+      ctx.restore();
+    }
+
     if (sfx.isMuted()) {
       ctx.fillStyle = 'rgba(235,245,225,0.4)';
       ctx.textAlign = 'right';
@@ -1174,42 +1849,76 @@
   }
 
   function drawOverlays() {
+    menuButtons = [];
     if (state === 'title') {
-      dimScreen(0.68);
+      dimScreen(0.7);
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'alphabetic';
       ctx.fillStyle = '#eaf5df';
-      ctx.font = '700 ' + Math.min(72, view.w * 0.13) + 'px ui-sans-serif, system-ui, sans-serif';
-      ctx.fillText('TANK ∞', view.w / 2, view.h * 0.34);
+      ctx.font = '700 ' + Math.min(66, view.w * 0.12) + 'px ui-sans-serif, system-ui, sans-serif';
+      ctx.fillText('TANK ∞', view.w / 2, view.h * 0.3);
       ctx.restore();
       centeredLines(
         ['monde infini, généré chunk par chunk'],
-        view.h * 0.38,
-        15,
-        22,
-        'rgba(210,230,195,0.7)'
+        view.h * 0.335,
+        14,
+        20,
+        'rgba(210,230,195,0.65)'
       );
       centeredLines(
         [
           'ZQSD / WASD / flèches — piloter',
           'souris — viser  ·  clic ou ESPACE — tirer',
-          'P — pause  ·  M — son  ·  R — recommencer',
-          '',
-          'le danger augmente avec la distance parcourue',
-          bestScore > 0 ? 'meilleur score ' + bestScore : ''
+          'E — prendre un véhicule / revenir au tank',
+          'P — pause  ·  M — son  ·  R — recommencer'
         ],
-        view.h * 0.48,
-        15,
-        26,
-        'rgba(230,240,220,0.9)'
+        view.h * 0.4,
+        14,
+        23,
+        'rgba(230,240,220,0.88)'
+      );
+      centeredLines(['difficulté (1 / 2 / 3)'], view.h * 0.575, 13, 18, 'rgba(200,220,190,0.6)');
+      const ids = ['facile', 'normal', 'difficile'];
+      const bw = Math.min(148, view.w * 0.22);
+      const bh = 40;
+      const gap = 12;
+      const totalW = bw * 3 + gap * 2;
+      const startX = view.w / 2 - totalW / 2;
+      const by = view.h * 0.615;
+      for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        const x = startX + i * (bw + gap);
+        const active = difficulty === id;
+        menuButtons.push({ id: id, x: x, y: by, w: bw, h: bh });
+        ctx.save();
+        ctx.fillStyle = active ? 'rgba(120,205,120,0.26)' : 'rgba(255,255,255,0.05)';
+        roundRect(ctx, x, by, bw, bh, 6);
+        ctx.fill();
+        ctx.strokeStyle = active ? 'rgba(170,240,160,0.9)' : 'rgba(255,255,255,0.18)';
+        ctx.lineWidth = active ? 2 : 1;
+        roundRect(ctx, x, by, bw, bh, 6);
+        ctx.stroke();
+        ctx.fillStyle = active ? '#dcf8ce' : 'rgba(225,235,215,0.65)';
+        ctx.font = '700 15px ui-monospace, Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(DIFFICULTIES[id].label, x + bw / 2, by + bh / 2);
+        ctx.restore();
+      }
+      centeredLines(
+        [bestScore > 0 ? 'meilleur score ' + bestScore : 'le danger augmente avec la distance'],
+        by + bh + 20,
+        13,
+        18,
+        'rgba(210,225,200,0.55)'
       );
       const pulse = 0.55 + Math.sin(time * 3) * 0.4;
       ctx.save();
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(160,230,130,' + pulse + ')';
-      ctx.font = '700 18px ui-monospace, Menlo, monospace';
-      ctx.fillText('CLIC OU ESPACE POUR DÉMARRER', view.w / 2, view.h * 0.78);
+      ctx.font = '700 17px ui-monospace, Menlo, monospace';
+      ctx.fillText('CLIC OU ESPACE POUR DÉMARRER', view.w / 2, view.h * 0.855);
       ctx.restore();
     } else if (state === 'paused') {
       dimScreen(0.55);
@@ -1227,7 +1936,7 @@
       );
       centeredLines(
         [
-          'distance ' + formatDist(traveled) + '  ·  danger ' + dangerLevel(),
+          'distance ' + formatDist(traveled) + '  ·  danger ' + dangerLevel() + '  ·  ' + diff().label,
           'meilleur score ' + bestScore
         ],
         view.h * 0.52,
@@ -1274,6 +1983,13 @@
       }
     }
 
+    for (let cy = c0y; cy <= c1y; cy++) {
+      for (let cx = c0x; cx <= c1x; cx++) {
+        const pads = getChunk(cx, cy).pads;
+        for (let i = 0; i < pads.length; i++) drawPad(pads[i]);
+      }
+    }
+
     for (let i = 0; i < pickups.length; i++) drawPickup(pickups[i]);
 
     for (let i = 0; i < enemies.length; i++) {
@@ -1294,7 +2010,7 @@
       if (player.invuln > 0 && player.invuln < 0.3 && Math.floor(time * 20) % 2 === 0) {
         ctx.globalAlpha = 0.55;
       }
-      drawTank(player, '#6f8f55', '#9dbb7a', true, false);
+      drawPlayerVehicle();
       ctx.globalAlpha = 1;
     }
 
@@ -1413,7 +2129,15 @@
     player.vy = 0;
     player.hull = -Math.PI / 2;
     player.turret = -Math.PI / 2;
+    player.maxHp = diff().playerHp;
     player.hp = player.maxHp;
+    player.vehicle = 'tank';
+    player.r = PLAYER_RADIUS;
+    player.weapon = 'canon';
+    player.ammo = Infinity;
+    player.planeT = 0;
+    padTarget = null;
+    supplyTimer = 6;
     player.fireCd = 0;
     player.invuln = 0.6;
     player.dustCd = 0;
@@ -1478,6 +2202,12 @@
       else if (state === 'paused') start();
     }
     if (e.code === 'KeyM') sfx.toggle();
+    if (e.code === 'KeyE' && state === 'play') interact();
+    if (state === 'title') {
+      if (e.code === 'Digit1' || e.code === 'Numpad1') setDifficulty('facile');
+      if (e.code === 'Digit2' || e.code === 'Numpad2') setDifficulty('normal');
+      if (e.code === 'Digit3' || e.code === 'Numpad3') setDifficulty('difficile');
+    }
   });
 
   window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -1488,6 +2218,13 @@
     mouse.x = p.x;
     mouse.y = p.y;
     if (state === 'title') {
+      for (let i = 0; i < menuButtons.length; i++) {
+        const b = menuButtons[i];
+        if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
+          setDifficulty(b.id);
+          return;
+        }
+      }
       start();
       return;
     }
@@ -1497,6 +2234,10 @@
     }
     if (state === 'paused') {
       state = 'play';
+      return;
+    }
+    if (actionButton && Math.hypot(p.x - actionButton.x, p.y - actionButton.y) < actionButton.r + 6) {
+      interact();
       return;
     }
     if (e.pointerType === 'touch') {
@@ -1541,6 +2282,7 @@
 
   resize();
   loadBest();
+  loadDifficulty();
   mouse.x = view.w * 0.5;
   mouse.y = view.h * 0.32;
 
@@ -1582,6 +2324,35 @@
       dangerLevel: dangerLevel,
       enemyCap: enemyCap,
       rockAt: rockAt,
+      isWater: isWater,
+      wetAt: wetAt,
+      canStandAt: canStandAt,
+      getChunk: getChunk,
+      WEAPONS: WEAPONS,
+      VEHICLES: VEHICLES,
+      DIFFICULTIES: DIFFICULTIES,
+      PLANE_TIME: PLANE_TIME,
+      setDifficulty: setDifficulty,
+      activeWeapon: activeWeapon,
+      activeAmmo: activeAmmo,
+      takeVehicle: takeVehicle,
+      leaveVehicle: leaveVehicle,
+      interact: interact,
+      get difficulty() {
+        return difficulty;
+      },
+      get padTarget() {
+        return padTarget;
+      },
+      get menuButtons() {
+        return menuButtons;
+      },
+      get actionButton() {
+        return actionButton;
+      },
+      get supplies() {
+        return supplyTimer;
+      },
       get score() {
         return score;
       },
